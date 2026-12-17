@@ -13,6 +13,47 @@ WeFlow 提供本地 HTTP API（已支持GET 和 POST请求），便于外部脚�
 
 **状态记忆**：API 服务和主动推送的状态及端口会自动保存，重启 WeFlow 后会自动恢复运行。
 
+## Windows 调用示例
+
+先在设置页填写 Access Token，启用 API 服务并确认监听地址和端口。
+以下 PowerShell 7 示例通过鉴权读取会话，将选定会话的全部消息分页写成 JSON 文件，
+再下载该会话消息中可导出的图片。请按设置页的实际值填写地址和 Token。
+
+```powershell
+$base = 'http://127.0.0.1:5031'
+$token = Read-Host 'Access Token' -MaskInput
+$headers = @{ Authorization = "Bearer $token" }
+$sessions = Invoke-RestMethod "$base/api/v1/sessions?limit=100" -Headers $headers
+$sessions.sessions | Select-Object username, displayName
+$talker = Read-Host '输入要导出的 username'
+
+$messages = [Collections.Generic.List[object]]::new()
+$offset = 0
+do {
+    $body = @{ talker = $talker; limit = 1000; offset = $offset } | ConvertTo-Json
+    $page = Invoke-RestMethod "$base/api/v1/messages" -Method Post -Headers $headers -ContentType 'application/json' -Body $body
+    if (!$page.success) { throw '读取消息失败' }
+    foreach ($message in $page.messages) { $messages.Add($message) }
+    $offset += $page.messages.Count
+    if ($page.hasMore -and !$page.messages.Count) { throw '分页未前进' }
+} while ($page.hasMore)
+ConvertTo-Json -InputObject $messages.ToArray() -Depth 30 | Set-Content -LiteralPath './chat-export.json' -Encoding utf8
+
+$body = @{
+    talker = $talker; limit = 100; offset = 0
+    media = 1; image = 1; voice = 0; video = 0; emoji = 0
+} | ConvertTo-Json
+$page = Invoke-RestMethod "$base/api/v1/messages" -Method Post -Headers $headers -ContentType 'application/json' -Body $body
+$image = $page.messages | Where-Object { $_.mediaType -eq 'image' -and $_.mediaUrl } | Select-Object -First 1
+if ($image) {
+    Invoke-WebRequest -Uri $image.mediaUrl -Headers $headers -OutFile './chat-image.bin'
+}
+```
+
+图片示例检查前 100 条消息，可调整 `offset` 查找其他页。
+`mediaUrl` 的下载请求也需要携带鉴权 Header。文件内容格式由响应的 `Content-Type` 指示。
+聊天查询接口返回 JSON，保存动作由调用脚本完成。客户端导出窗口可生成应用支持的各类导出文件。
+
 ## 鉴权规范
 
 **鉴权规范 (Access Token)** 除健康检查接口外，所有 `/api/v1/*` 接口均受 Token 保护。支持三种传参方式（任选其一）：
